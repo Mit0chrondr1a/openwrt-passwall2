@@ -96,6 +96,22 @@ local function apply_ech_sockopt(tls_settings, strategy)
 	end
 end
 
+local XRAY_LEGACY_UA_PRESETS = {
+	["Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/92.0.4515.131 Safari/537.36"] = "chrome",
+	["Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:90.0) Gecko/20100101 Firefox/90.0"] = "firefox",
+	["Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/14.1.1 Safari/605.1.15"] = "safari",
+	["Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36 Edg/91.0.864.70"] = "edge",
+	["Go-http-client/1.1"] = "golang",
+	["curl/7.68.0"] = "curl",
+}
+
+local function normalize_xray_browser_ua(ua)
+	if type(ua) ~= "string" then return nil end
+	ua = api.trim(ua)
+	if ua == "" then return nil end
+	return XRAY_LEGACY_UA_PRESETS[ua] or ua
+end
+
 --[[
 local cipherSuites = {
 	"TLS_AES_128_GCM_SHA256", "TLS_AES_256_GCM_SHA384", "TLS_CHACHA20_POLY1305_SHA256",
@@ -323,9 +339,9 @@ function gen_outbound(flag, node, tag, proxy_table)
 				wsSettings = (node.transport == "ws") and {
 					path = node.ws_path or "/",
 					host = node.ws_host,
-					headers = node.user_agent and {
-						["User-Agent"] = node.user_agent
-					} or nil,
+					headers = (function(ua)
+						return ua and { ["User-Agent"] = ua } or nil
+					end)(normalize_xray_browser_ua(node.user_agent)),
 					maxEarlyData = tonumber(node.ws_maxEarlyData) or nil,
 					earlyDataHeaderName = (node.ws_earlyDataHeaderName) and node.ws_earlyDataHeaderName or nil,
 					heartbeatPeriod = tonumber(node.ws_heartbeatPeriod) or nil
@@ -342,9 +358,9 @@ function gen_outbound(flag, node, tag, proxy_table)
 				httpupgradeSettings = (node.transport == "httpupgrade") and {
 					path = node.httpupgrade_path or "/",
 					host = node.httpupgrade_host,
-					headers =  node.user_agent and {
-						["User-Agent"] = node.user_agent
-					} or nil
+					headers = (function(ua)
+						return ua and { ["User-Agent"] = ua } or nil
+					end)(normalize_xray_browser_ua(node.user_agent))
 				} or nil,
 				xhttpSettings = (node.transport == "xhttp") and {
 					mode = node.xhttp_mode or "auto",
@@ -385,10 +401,20 @@ function gen_outbound(flag, node, tag, proxy_table)
 							apply_ech_sockopt(dl_tls, xhttp_download_domain_strategy or domain_strategy)
 						end
 						-- Handling User-Agent
-						if node.user_agent and node.user_agent ~= "" then
-							extra.headers = extra.headers or {}
-							if not extra.headers["User-Agent"] and not extra.headers["user-agent"] then
-								extra.headers["User-Agent"] = node.user_agent
+						local xhttp_ua = normalize_xray_browser_ua(node.user_agent)
+						if xhttp_ua then
+							if type(extra.headers) ~= "table" then
+								extra.headers = {}
+							end
+							local has_ua = false
+							for k in pairs(extra.headers) do
+								if type(k) == "string" and k:lower() == "user-agent" then
+									has_ua = true
+									break
+								end
+							end
+							if not has_ua then
+								extra.headers["User-Agent"] = xhttp_ua
 							end
 						end
 						return api.cleanEmptyTables(extra)
