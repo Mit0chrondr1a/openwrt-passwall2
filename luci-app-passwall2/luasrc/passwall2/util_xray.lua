@@ -1303,7 +1303,7 @@ function gen_config(var)
 		end
 		local loopback_outbound = gen_loopback(loopback_tag, loopback_dst)
 		local inbound_tag = loopback_outbound.settings.inboundTag
-		table.insert(rules, { inboundTag = { inbound_tag }, balancerTag = balancer_tag })
+		table.insert(rules, 1, { inboundTag = { inbound_tag }, balancerTag = balancer_tag })
 		return balancer_tag, loopback_outbound
 	end
 
@@ -1529,8 +1529,26 @@ function gen_config(var)
 
 			--shunt rule
 			api.uci_foreach_c("shunt_rules", function(e)
-				if node["shunt_group"] ~= e.group then
+				if api.trim(node["shunt_group"] or ""):lower() ~= api.trim(e.group or ""):lower() then
 					return
+				end
+				local inboundTag = nil
+				if e["inbound"] and e["inbound"] ~= "" then
+					inboundTag = {}
+					if e["inbound"]:find("tproxy") then
+						if redir_port then
+							table.insert(inboundTag, "tcp_redir")
+							table.insert(inboundTag, "udp_redir")
+						end
+					end
+					if e["inbound"]:find("socks") then
+						if local_socks_port then
+							table.insert(inboundTag, "socks-in")
+						end
+					end
+					if #inboundTag == 0 then
+						return
+					end
 				end
 				local outboundTag = gen_shunt_node(e[".name"])
 				if outboundTag and e.remarks then
@@ -1543,22 +1561,19 @@ function gen_config(var)
 						string.gsub(e["protocol"], '[^' .. " " .. ']+', function(w)
 							table.insert(protocols, w)
 						end)
+						if #protocols == 0 then protocols = nil end
 					end
-					local inboundTag = nil
-					if e["inbound"] and e["inbound"] ~= "" then
-						inboundTag = {}
-						if e["inbound"]:find("tproxy") then
-							if redir_port then
-								table.insert(inboundTag, "tcp_redir")
-								table.insert(inboundTag, "udp_redir")
-							end
-						end
-						if e["inbound"]:find("socks") then
-							if local_socks_port then
-								table.insert(inboundTag, "socks-in")
-							end
-						end
+					local source = nil
+					if e.source and e.source ~= "" then
+						source = {}
+						string.gsub(e.source, '[^' .. " " .. ']+', function(w)
+							table.insert(source, w)
+						end)
+						if #source == 0 then source = nil end
 					end
+					local rule_network = (e["network"] and api.trim(e["network"]) ~= "") and api.trim(e["network"]) or "tcp,udp"
+					local rule_port = (e["port"] and api.trim(e["port"]) ~= "") and api.trim(e["port"]) or nil
+					local has_narrowing_match = (protocols ~= nil) or (inboundTag ~= nil) or (source ~= nil) or (rule_port ~= nil) or (rule_network ~= "tcp,udp")
 					local domains = nil
 					if e.domain_list then
 						local domain_table = {
@@ -1569,7 +1584,8 @@ function gen_config(var)
 						}
 						domains = {}
 						string.gsub(e.domain_list, '[^' .. "\r\n" .. ']+', function(w)
-							if w:find("#") == 1 then return end
+							w = api.trim(w)
+							if w == "" or w:find("#") == 1 then return end
 							if w:find("rule-set:", 1, true) == 1 or w:find("rs:") == 1 then return end
 							if w:find("ext:", 1, true) == 1 then return end  -- Rule currently not support ext:
 							table.insert(domains, w)
@@ -1583,6 +1599,9 @@ function gen_config(var)
 							-- No domain
 							b_add = nil
 							domains = nil
+						elseif outboundTag == "blackhole" and has_narrowing_match then
+							-- Scoped blackhole rules (e.g. QUIC/UDP:443 or client-specific blocks) must not suppress all DNS queries for matched domains.
+							b_add = nil
 						end
 						if outboundTag and b_add then
 							table.insert(dns_domain_rules, api.clone(domain_table))
@@ -1592,28 +1611,22 @@ function gen_config(var)
 					if e.ip_list then
 						ip = {}
 						string.gsub(e.ip_list, '[^' .. "\r\n" .. ']+', function(w)
-							if w:find("#") == 1 then return end
+							w = api.trim(w)
+							if w == "" or w:find("#") == 1 then return end
 							if w:find("rule-set:", 1, true) == 1 or w:find("rs:") == 1 then return end
 							if w:find("ext:", 1, true) == 1 then return end  -- Rule currently not support ext:
 							table.insert(ip, w)
 						end)
 						if #ip == 0 then ip = nil end
 					end
-					local source = nil
-					if e.source then
-						source = {}
-						string.gsub(e.source, '[^' .. " " .. ']+', function(w)
-							table.insert(source, w)
-						end)
-					end
 					local rule = {
 						ruleTag = e.remarks,
 						inboundTag = inboundTag,
 						outboundTag = outboundTag,
-						network = e["network"] or "tcp,udp",
+						network = rule_network,
 						source = source,
 						--sourcePort = e["sourcePort"] ~= "" and e["sourcePort"] or nil,
-						port = e["port"] ~= "" and e["port"] or nil,
+						port = rule_port,
 						protocol = protocols
 					}
 					if domains then
