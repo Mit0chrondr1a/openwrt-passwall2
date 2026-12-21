@@ -774,6 +774,7 @@ function gen_outbound(flag, node, tag, proxy_table)
 					finalQuery = true,
 					disableCache = false,
 					serveStale = true,
+					serveExpiredTTL = 3600,
 				}
 				for _, address in ipairs(node_domains) do
 					local exists
@@ -1899,10 +1900,13 @@ function gen_config(var)
 	local remote_fakedns_tag = "dns-in-remote-fakedns"
 	local default_dns_tag = "dns-in-default"
 
+	local dns_cache_disabled = (dns_cache and dns_cache == "0") and true or false
 	dns = {
 		tag = "dns-global",
 		hosts = {},
-		disableCache = (dns_cache and dns_cache == "0") and true or false,
+		disableCache = dns_cache_disabled,
+		serveStale = (not dns_cache_disabled) and true or nil,
+		serveExpiredTTL = (not dns_cache_disabled) and 600 or nil,
 		disableFallback = true,
 		disableFallbackIfMatch = true,
 		servers = {},
