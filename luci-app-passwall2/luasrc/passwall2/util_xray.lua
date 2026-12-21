@@ -112,6 +112,31 @@ local function normalize_xray_browser_ua(ua)
 	return XRAY_LEGACY_UA_PRESETS[ua] or ua
 end
 
+local function resolve_vless_flow(node)
+	if node.protocol ~= "vless" or type(node.flow) ~= "string" then
+		return nil
+	end
+	local flow = api.trim(node.flow)
+	if flow == "" then
+		return nil
+	end
+	local has_vless_encryption = (type(node.encryption) == "string" and api.trim(node.encryption) ~= "" and api.trim(node.encryption) ~= "none")
+	if has_vless_encryption then
+		return flow
+	end
+	if node.tls ~= "1" and node.stream_security ~= "tls" and node.stream_security ~= "reality" then
+		return nil
+	end
+	-- Without VLESS Encryption, Xray Vision requires direct TLS/REALITY over plain RAW/TCP (no HTTP header guise).
+	local transport = (type(node.transport) == "string" and api.trim(node.transport) ~= "") and api.trim(node.transport):lower() or "raw"
+	local guise = (type(node.tcp_guise) == "string") and api.trim(node.tcp_guise):lower() or ""
+	local is_plain_raw = (transport == "raw" or transport == "tcp") and (guise == "" or guise == "none")
+	if not is_plain_raw then
+		return nil
+	end
+	return flow
+end
+
 --[[
 local cipherSuites = {
 	"TLS_AES_128_GCM_SHA256", "TLS_AES_256_GCM_SHA384", "TLS_CHACHA20_POLY1305_SHA256",
@@ -574,8 +599,7 @@ function gen_outbound(flag, node, tag, proxy_table)
 				port = tonumber(node.port),
 				id = (node.protocol == "vmess" or node.protocol == "vless") and node.uuid or nil,
 				encryption = (node.protocol == "vless") and ((node.encryption and node.encryption ~= "") and node.encryption or "none") or nil,
-				flow = (node.protocol == "vless" and (node.tls == "1" or (node.encryption and node.encryption ~= "" and node.encryption ~= "none"))
-					and node.flow and node.flow ~= "") and node.flow or nil,
+				flow = resolve_vless_flow(node),
 				security = (node.protocol == "vmess") and node.security or nil,
 				user = (node.protocol == "socks" or node.protocol == "http") and node.username or nil,
 				pass = (node.protocol == "socks" or node.protocol == "http") and node.password or nil,
