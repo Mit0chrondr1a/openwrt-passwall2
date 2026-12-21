@@ -63,6 +63,39 @@ local function merge_dns_query_strategy(primary, secondary)
 	return "UseIP"
 end
 
+local function apply_ech_sockopt(tls_settings, strategy)
+	if type(tls_settings) ~= "table" then return end
+	local _, ech = find_ci_key(tls_settings, "echconfiglist")
+	if type(ech) ~= "string" or not ech:find("://", 1, true) then return end
+	local prefix, rest = ech:match("^([^%+]+)%+(.+)$")
+	local dns_url = (prefix and not prefix:find("://", 1, true)) and rest or ech
+	local parsed = api.parseURL(dns_url)
+	if parsed and parsed.hostname then
+		local host = api.trim(parsed.hostname):lower():gsub("^%[", ""):gsub("%]$", ""):gsub("%.$", "")
+		if host ~= "" and not api.is_ip(host) and api.datatypes.hostname(host) then
+			GLOBAL.DNS_HOSTNAME[host] = true
+		end
+	end
+	local ech_strategy = (strategy and strategy ~= "") and strategy or "UseIP"
+	local ech_key, ech_sockopt = find_ci_key(tls_settings, "echsockopt")
+	if ech_sockopt == nil then
+		tls_settings.echSockopt = {
+			mark = 255,
+			domainStrategy = ech_strategy,
+		}
+	elseif type(ech_sockopt) == "table" then
+		local _, existing_mark = find_ci_key(ech_sockopt, "mark")
+		if existing_mark == nil then
+			ech_sockopt.mark = 255
+		end
+		local _, existing_ds = find_ci_key(ech_sockopt, "domainstrategy")
+		if not existing_ds or existing_ds == "" then
+			ech_sockopt.domainStrategy = ech_strategy
+		end
+		tls_settings[ech_key] = ech_sockopt
+	end
+end
+
 --[[
 local cipherSuites = {
 	"TLS_AES_128_GCM_SHA256", "TLS_AES_256_GCM_SHA384", "TLS_CHACHA20_POLY1305_SHA256",
@@ -348,6 +381,8 @@ function gen_outbound(flag, node, tag, proxy_table)
 							end
 
 							dl_settings[sockopt_key or "sockopt"] = sockopt
+							local _, dl_tls = find_ci_key(dl_settings, "tlssettings")
+							apply_ech_sockopt(dl_tls, xhttp_download_domain_strategy or domain_strategy)
 						end
 						-- Handling User-Agent
 						if node.user_agent and node.user_agent ~= "" then
@@ -572,6 +607,9 @@ function gen_outbound(flag, node, tag, proxy_table)
 			if result.streamSettings and result.streamSettings.tlsSettings then
 				result.streamSettings.tlsSettings.alpn = alpn
 			end
+		end
+		if result.streamSettings and result.streamSettings.tlsSettings then
+			apply_ech_sockopt(result.streamSettings.tlsSettings, domain_strategy)
 		end
 
 		local node_domains = {}
