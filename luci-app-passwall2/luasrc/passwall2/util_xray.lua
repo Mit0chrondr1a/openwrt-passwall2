@@ -137,6 +137,55 @@ local function resolve_vless_flow(node)
 	return flow
 end
 
+local INVALID_REALITY_FINGERPRINTS = {
+	["unsafe"] = true,
+	["hellogolang"] = true,
+	["golang"] = true,
+	["none"] = true,
+}
+
+local function sanitize_reality_fingerprint(fp)
+	if type(fp) ~= "string" then return "chrome" end
+	fp = api.trim(fp)
+	local lower = fp:lower()
+	if lower == "" or INVALID_REALITY_FINGERPRINTS[lower] then
+		return "chrome"
+	end
+	return fp
+end
+
+local function sanitize_reality_spiderx(spx)
+	if type(spx) ~= "string" then return "/" end
+	spx = api.trim(spx)
+	if spx == "" then return "/" end
+	if spx:sub(1, 1) ~= "/" then
+		spx = "/" .. spx
+	end
+	return spx
+end
+
+local function sanitize_reality_settings(rs)
+	if type(rs) ~= "table" then return end
+	local fp_key, fp = find_ci_key(rs, "fingerprint")
+	if type(fp) == "string" then
+		local trimmed = api.trim(fp)
+		if INVALID_REALITY_FINGERPRINTS[trimmed:lower()] then
+			rs[fp_key] = "chrome"
+		end
+	end
+	local spx_key, spx = find_ci_key(rs, "spiderx")
+	if type(spx) == "string" then
+		local trimmed = api.trim(spx)
+		if trimmed == "" then
+			if spx ~= "" then rs[spx_key] = "/" end
+		elseif trimmed:sub(1, 1) ~= "/" then
+			rs[spx_key] = "/" .. trimmed
+		elseif trimmed ~= spx then
+			rs[spx_key] = trimmed
+		end
+	end
+end
+
 --[[
 local cipherSuites = {
 	"TLS_AES_128_GCM_SHA256", "TLS_AES_256_GCM_SHA384", "TLS_CHACHA20_POLY1305_SHA256",
@@ -315,8 +364,8 @@ function gen_outbound(flag, node, tag, proxy_table)
 					serverName = node.tls_serverName,
 					publicKey = node.reality_publicKey,
 					shortId = node.reality_shortId or "",
-					spiderX = node.reality_spiderX or "/",
-					fingerprint = (node.type == "Xray" and node.fingerprint and node.fingerprint ~= "") and node.fingerprint or "chrome",
+					spiderX = sanitize_reality_spiderx(node.reality_spiderX),
+					fingerprint = sanitize_reality_fingerprint(node.type == "Xray" and node.fingerprint or nil),
 					mldsa65Verify = (node.use_mldsa65Verify == "1") and node.reality_mldsa65Verify or nil
 				} or nil,
 				rawSettings = ((node.transport == "raw" or node.transport == "tcp") and node.protocol ~= "socks" and (node.tcp_guise and node.tcp_guise ~= "none")) and {
@@ -424,6 +473,8 @@ function gen_outbound(flag, node, tag, proxy_table)
 							dl_settings[sockopt_key or "sockopt"] = sockopt
 							local _, dl_tls = find_ci_key(dl_settings, "tlssettings")
 							apply_ech_sockopt(dl_tls, xhttp_download_domain_strategy or domain_strategy)
+							local _, dl_reality = find_ci_key(dl_settings, "realitysettings")
+							sanitize_reality_settings(dl_reality)
 						end
 						-- Handling User-Agent
 						local xhttp_ua = normalize_xray_browser_ua(node.user_agent)
