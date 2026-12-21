@@ -778,8 +778,39 @@ run_ipset_chinadns_ng() {
 	local listen_port proto server_dns ipset nftset config_file
 	eval_set_val $@
 	[ ! -s "$TMP_ACL_PATH/vpslist" ] && {
-		node_servers=$(uci show "${CONFIG}" | grep -E "(.address=|.download_address=)" | cut -d "'" -f 2)
-		hosts_foreach "node_servers" host_from_url | grep '[a-zA-Z]$' | sort -u | grep -v "engage.cloudflareclient.com" > $TMP_ACL_PATH/vpslist
+		lua -e '
+			local api = require "luci.passwall2.api"
+			local seen, out = {}, {}
+			local function add(v)
+				if type(v) ~= "string" then return end
+				v = api.trim(v):lower():gsub("^%[", ""):gsub("%]$", ""):gsub("%.$", "")
+				if v ~= "" and v ~= "engage.cloudflareclient.com" and api.datatypes.hostname(v) and not seen[v] then
+					seen[v] = true
+					out[#out + 1] = v
+				end
+			end
+			api.uci_foreach_c("nodes", function(s)
+				add(s.address)
+				add(s.download_address)
+				if s.xhttp_extra and s.xhttp_extra ~= "" then
+					local ok, parsed = pcall(api.jsonc.parse, api.base64Decode(s.xhttp_extra))
+					if ok and type(parsed) == "table" then
+						local extra = type(parsed.extra) == "table" and parsed.extra or parsed
+						for k, v in pairs(extra) do
+							if type(k) == "string" and k:lower() == "downloadsettings" and type(v) == "table" then
+								for ak, av in pairs(v) do
+									if type(ak) == "string" and ak:lower() == "address" then
+										add(av)
+									end
+								end
+							end
+						end
+					end
+				end
+			end)
+			table.sort(out)
+			if #out > 0 then print(table.concat(out, "\n")) end
+		' > "$TMP_ACL_PATH/vpslist"
 	}
 
 	[ -n "${ipset}" ] && {

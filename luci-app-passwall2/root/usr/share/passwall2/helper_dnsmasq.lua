@@ -259,7 +259,7 @@ function add_rule(var)
 	end
 
 	local cache_text = ""
-	local nodes_address_md5 = sys.exec("echo -n $(uci show %s | grep '\\.address') | md5sum" % c_config):gsub("%s+$", "")
+	local nodes_address_md5 = sys.exec("uci show %s | grep -E '\\.(address|download_address|xhttp_extra)=' | md5sum" % c_config):gsub("%s+$", "")
 	local new_text = TMP_DNSMASQ_PATH .. DNSMASQ_CONF_FILE .. DEFAULT_DNS .. LOCAL_DNS .. TUN_DNS .. nodes_address_md5 .. NFTFLAG
 	if fs.access(CACHE_TEXT_FILE) then
 		for line in io.lines(CACHE_TEXT_FILE) do
@@ -286,8 +286,9 @@ function add_rule(var)
 			fwd_dns = LOCAL_DNS
 			api.uci_foreach_c("nodes", function(t)
 				local function process_address(address)
-					address = (address or ""):lower()
-					if address == "engage.cloudflareclient.com" then return end
+					if type(address) ~= "string" then return end
+					address = api.trim(address):lower():gsub("^%[", ""):gsub("%]$", ""):gsub("%.$", "")
+					if address == "" or address == "engage.cloudflareclient.com" then return end
 					if datatypes.hostname(address) then
 						set_domain_dns(address, fwd_dns)
 						set_domain_ipset(address, setflag_4 .. "psw2_vps," .. setflag_6 .. "psw2_vps6")
@@ -295,6 +296,22 @@ function add_rule(var)
 				end
 				process_address(t.address)
 				process_address(t.download_address)
+				local transport = type(t.transport) == "string" and t.transport:lower() or ""
+				if (transport == "xhttp" or transport == "splithttp") and t.xhttp_extra and t.xhttp_extra ~= "" then
+					local ok, data = pcall(jsonc.parse, api.base64Decode(t.xhttp_extra))
+					if ok and type(data) == "table" then
+						local extra = type(data.extra) == "table" and data.extra or data
+						for k, v in pairs(extra) do
+							if type(k) == "string" and k:lower() == "downloadsettings" and type(v) == "table" then
+								for ak, av in pairs(v) do
+									if type(ak) == "string" and ak:lower() == "address" then
+										process_address(av)
+									end
+								end
+							end
+						end
+					end
+				end
 			end)
 		end
 
