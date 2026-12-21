@@ -7,7 +7,8 @@ local CACHE_PATH = api.CACHE_PATH
 
 local GLOBAL = {
 	DNS_SERVER = {},
-	DNS_HOSTNAME = {}
+	DNS_HOSTNAME = {},
+	NODE_DOMAINS = {}
 }
 
 local xray_version = api.get_app_version("xray")
@@ -32,6 +33,34 @@ end
 local function get_log_level(s)
 	if s == "warn" then s = "warning" end
 	return s
+end
+
+local function find_ci_key(tbl, target_lower)
+	if type(tbl) ~= "table" then return nil, nil end
+	for k, v in pairs(tbl) do
+		if type(k) == "string" and k:lower() == target_lower then
+			return k, v
+		end
+	end
+	return nil, nil
+end
+
+local function dns_query_strategy_from_sockopt(strategy)
+	if type(strategy) ~= "string" then return nil end
+	local s = strategy:lower()
+	if s == "" or s == "asis" then return nil end
+	if s == "useipv4" or s == "forceipv4" then return "UseIPv4" end
+	if s == "useipv6" or s == "forceipv6" then return "UseIPv6" end
+	return "UseIP"
+end
+
+local function merge_dns_query_strategy(primary, secondary)
+	local q1 = dns_query_strategy_from_sockopt(primary) or "UseIP"
+	local q2 = dns_query_strategy_from_sockopt(secondary)
+	if not q2 or q1 == q2 then
+		return q1
+	end
+	return "UseIP"
 end
 
 --[[
@@ -161,6 +190,17 @@ function gen_outbound(flag, node, tag, proxy_table)
 
 		node.address = (node.address or ""):lower()
 
+		local domain_strategy = (node.happy_eyeballs == "1") and "UseIP"
+			or ((node.domain_strategy and node.domain_strategy ~= "") and node.domain_strategy or "UseIP")
+		local happy_eyeballs = (node.happy_eyeballs == "1") and {
+			tryDelayMs = 250,
+			prioritizeIPv6 = false,
+			interleave = 1,
+			maxConcurrentTry = 4
+		} or nil
+		local xhttp_download_address = nil
+		local xhttp_download_domain_strategy = nil
+
 		result = {
 			_id = node_id,
 			_flag = flag,
@@ -177,15 +217,10 @@ function gen_outbound(flag, node, tag, proxy_table)
 			streamSettings = (node.streamSettings or dialer_proxy_tag or node.protocol == "vmess" or node.protocol == "vless" or node.protocol == "socks" or node.protocol == "shadowsocks" or node.protocol == "trojan" or node.protocol == "hysteria" or node.protocol == "http" or node.protocol == "masque") and {
 				sockopt = {
 					mark = 255,
-					domainStrategy = node.domain_strategy or "UseIP",
+					domainStrategy = domain_strategy,
 					tcpFastOpen = (node.tcp_fast_open == "1") and true or nil,
 					tcpMptcp = (node.tcpMptcp == "1") and true or nil,
-					happyEyeballs = (node.happy_eyeballs == "1") and {
-						TryDelayMs = 250,
-						PrioritizeIPv6 = false,
-						Interleave = 1,
-						MaxConcurrentTry = 4
-					} or nil,
+					happyEyeballs = happy_eyeballs,
 					dialerProxy = dialer_proxy_tag,
 				},
 				method = node.transport,
@@ -287,15 +322,32 @@ function gen_outbound(flag, node, tag, proxy_table)
 						if node.xhttp_extra then
 							local ok, parsed = pcall(jsonc.parse, api.base64Decode(node.xhttp_extra))
 							if ok and type(parsed) == "table" then
-								extra = parsed.extra or parsed
+								extra = type(parsed.extra) == "table" and parsed.extra or parsed
 							end
 						end
-						-- The download channel does not inherit the upload sockopt; set DNS strategy and the loop prevention mark.
-						if type(extra.downloadSettings) == "table" then
-							local sockopt = extra.downloadSettings.sockopt or {}
-							sockopt.domainStrategy = sockopt.domainStrategy or node.domain_strategy or "UseIP"
-							sockopt.mark = sockopt.mark or 255
-							extra.downloadSettings.sockopt = sockopt
+						-- Preserve downloadSettings.sockopt verbatim (only ensuring loop-prevention mark),
+						-- matching 26.11.11 AsIs system-dialer behavior (Go net.Dialer + dnsmasq/LOCAL_DNS + RFC 6555/6724)
+						-- unless downloadSettings.sockopt explicitly configures a non-AsIs domainStrategy.
+						local _, dl_settings = find_ci_key(extra, "downloadsettings")
+						if type(dl_settings) == "table" then
+							local _, dl_addr = find_ci_key(dl_settings, "address")
+							if type(dl_addr) == "string" and dl_addr ~= "" then
+								xhttp_download_address = dl_addr
+							end
+							local sockopt_key, existing_sockopt = find_ci_key(dl_settings, "sockopt")
+							local sockopt = type(existing_sockopt) == "table" and existing_sockopt or {}
+
+							local _, existing_mark = find_ci_key(sockopt, "mark")
+							if existing_mark == nil then
+								sockopt.mark = 255
+							end
+
+							local _, existing_ds = find_ci_key(sockopt, "domainstrategy")
+							if type(existing_ds) == "string" and existing_ds ~= "" and existing_ds:lower() ~= "asis" then
+								xhttp_download_domain_strategy = existing_ds
+							end
+
+							dl_settings[sockopt_key or "sockopt"] = sockopt
 						end
 						-- Handling User-Agent
 						if node.user_agent and node.user_agent ~= "" then
@@ -523,9 +575,23 @@ function gen_outbound(flag, node, tag, proxy_table)
 		end
 
 		local node_domains = {}
-		for _, address in ipairs({node.address, node.transport == "xhttp" and node.download_address or nil}) do
-			address = address:lower()
-			if api.datatypes.hostname(address) then table.insert(node_domains, address) end
+		local node_domains_seen = {}
+		local function add_node_domain(address, include_in_resolver)
+			if type(address) ~= "string" then return end
+			address = api.trim(address):lower():gsub("^%[", ""):gsub("%]$", ""):gsub("%.$", "")
+			if address ~= "" and api.datatypes.hostname(address) then
+				GLOBAL.NODE_DOMAINS[address] = true
+				if include_in_resolver and not node_domains_seen[address] then
+					node_domains_seen[address] = true
+					table.insert(node_domains, address)
+				end
+			end
+		end
+		add_node_domain(node.address, true)
+		if node.transport == "xhttp" then
+			local dl_uses_xray_dns = (xhttp_download_domain_strategy ~= nil)
+			add_node_domain(node.download_address, dl_uses_xray_dns)
+			add_node_domain(xhttp_download_address, dl_uses_xray_dns)
 		end
 		if #node_domains > 0 and node.domain_resolver and (node.domain_resolver_dns or node.domain_resolver_dns_https) then
 			local dns_tag = node_id .. "_dns"
@@ -562,7 +628,7 @@ function gen_outbound(flag, node, tag, proxy_table)
 			end
 			GLOBAL.DNS_SERVER[node_id] = {
 				tag = dns_tag,
-				queryStrategy = node.domain_strategy or "UseIP",
+				queryStrategy = merge_dns_query_strategy(domain_strategy, xhttp_download_domain_strategy),
 				address = config_address,
 				port = config_port,
 				domains = {},
@@ -1391,6 +1457,19 @@ function gen_config(var)
 		if node.chain_proxy == "3" and node.outbound_iface then
 			if outbound.streamSettings and outbound.streamSettings.sockopt then
 				outbound.streamSettings.sockopt.interface = node.outbound_iface
+			end
+			local _, dl_settings = find_ci_key(
+				outbound.streamSettings
+					and outbound.streamSettings.xhttpSettings
+					and outbound.streamSettings.xhttpSettings.extra,
+				"downloadsettings"
+			)
+			local _, dl_sockopt = find_ci_key(dl_settings, "sockopt")
+			if type(dl_sockopt) == "table" then
+				local _, existing_iface = find_ci_key(dl_sockopt, "interface")
+				if not existing_iface or existing_iface == "" then
+					dl_sockopt.interface = node.outbound_iface
+				end
 			end
 		end
 		return default_outTag, last_insert_outbound
