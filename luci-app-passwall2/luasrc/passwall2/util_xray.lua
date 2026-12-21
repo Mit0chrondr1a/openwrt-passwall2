@@ -525,7 +525,7 @@ function gen_outbound(flag, node, tag, proxy_table)
 				peers = (node.protocol == "wireguard") and {
 					{
 						publicKey = node.wireguard_public_key,
-						endpoint = (api.is_ipv6(node.address) and ("[" .. node.address .. "]") or node.address) .. ":" .. node.port,
+						endpoint = (api.is_ipv6(node.address) and api.get_ipv6_full(node.address) or node.address) .. ":" .. node.port,
 						preSharedKey = node.wireguard_preSharedKey,
 						keepAlive = node.wireguard_keepAlive and tonumber(node.wireguard_keepAlive) or nil
 					}
@@ -569,7 +569,7 @@ function gen_outbound(flag, node, tag, proxy_table)
 			end)
 		end
 		if alpn and #alpn > 0 then
-			if result.streamSettings.tlsSettings then
+			if result.streamSettings and result.streamSettings.tlsSettings then
 				result.streamSettings.tlsSettings.alpn = alpn
 			end
 		end
@@ -593,56 +593,57 @@ function gen_outbound(flag, node, tag, proxy_table)
 			add_node_domain(node.download_address, dl_uses_xray_dns)
 			add_node_domain(xhttp_download_address, dl_uses_xray_dns)
 		end
-		if #node_domains > 0 and node.domain_resolver and (node.domain_resolver_dns or node.domain_resolver_dns_https) then
+		if #node_domains > 0 and node.domain_resolver and node.domain_resolver ~= "" and (node.domain_resolver_dns or node.domain_resolver_dns_https) then
 			local dns_tag = node_id .. "_dns"
 			local dns_proto = node.domain_resolver
 			local config_address
 			local config_port
 			if dns_proto == "https" then
-				local _a = api.parseURL(node.domain_resolver_dns_https)
-				if _a then
-					config_address = node.domain_resolver_dns_https
-					if _a.port then
-						config_port = _a.port
-					else
-						config_port = 443
-					end
-					if _a.hostname then
-						if api.datatypes.hostname(_a.hostname) then
-							GLOBAL.DNS_HOSTNAME[_a.hostname] = true
+				if node.domain_resolver_dns_https and node.domain_resolver_dns_https ~= "" then
+					local _a = api.parseURL(node.domain_resolver_dns_https)
+					if _a then
+						config_address = node.domain_resolver_dns_https
+						if _a.port then
+							config_port = tonumber(_a.port) or 443
+						else
+							config_port = 443
+						end
+						if _a.hostname and api.datatypes.hostname(_a.hostname) then
+							GLOBAL.DNS_HOSTNAME[_a.hostname:lower()] = true
 						end
 					end
 				end
-			else
-				local server_address = node.domain_resolver_dns
-				local config_port = 53
-				local split = api.split(server_address, ":")
-				if #split > 1 then
-					server_address = split[1]
-					config_port = tonumber(split[#split])
-				end
-				config_address = server_address
-				if dns_proto == "tcp" then
-					config_address = dns_proto .. "://" .. server_address .. ":" .. config_port
+			elseif node.domain_resolver_dns and node.domain_resolver_dns ~= "" then
+				local server_address, parsed_port = api.parseDNS(node.domain_resolver_dns)
+				if server_address and server_address ~= "" then
+					config_port = tonumber(parsed_port) or 53
+					if dns_proto == "tcp" then
+						local tcp_host = api.is_ipv6(server_address) and api.get_ipv6_full(server_address) or server_address
+						config_address = "tcp://" .. tcp_host .. ":" .. config_port
+					else
+						config_address = server_address
+					end
 				end
 			end
-			GLOBAL.DNS_SERVER[node_id] = {
-				tag = dns_tag,
-				queryStrategy = merge_dns_query_strategy(domain_strategy, xhttp_download_domain_strategy),
-				address = config_address,
-				port = config_port,
-				domains = {},
-				finalQuery = true,
-				disableCache = false,
-				serveStale = true,
-			}
-			for _, address in ipairs(node_domains) do
-				local exists
-				local domain = "full:" .. address
-				for _, d in ipairs(GLOBAL.DNS_SERVER[node_id].domains) do
-					if d == domain then exists = true; break end
+			if config_address then
+				GLOBAL.DNS_SERVER[node_id] = {
+					tag = dns_tag,
+					queryStrategy = merge_dns_query_strategy(domain_strategy, xhttp_download_domain_strategy),
+					address = config_address,
+					port = config_port,
+					domains = {},
+					finalQuery = true,
+					disableCache = false,
+					serveStale = true,
+				}
+				for _, address in ipairs(node_domains) do
+					local exists
+					local domain = "full:" .. address
+					for _, d in ipairs(GLOBAL.DNS_SERVER[node_id].domains) do
+						if d == domain then exists = true; break end
+					end
+					if not exists then table.insert(GLOBAL.DNS_SERVER[node_id].domains, domain) end
 				end
-				if not exists then table.insert(GLOBAL.DNS_SERVER[node_id].domains, domain) end
 			end
 		end
 
@@ -1102,6 +1103,11 @@ function gen_config(var)
 	local burstObservatory = nil
 	local strategy = nil
 	local COMMON = {}
+	GLOBAL.DNS_SERVER = {}
+	GLOBAL.DNS_HOSTNAME = {}
+	GLOBAL.NODE_DOMAINS = {}
+	fragment_table = nil
+	noise_table = nil
 
 	local CACHE_TEXT_FILE = CACHE_PATH .. "/cache_" .. flag .. ".txt"
 
@@ -1159,7 +1165,7 @@ function gen_config(var)
 			protocol = "socks",
 			settings = {auth = "noauth", udp = true},
 			sniffing = {
-				enabled = xray_settings.sniffing_override_dest == "1" or node.protocol == "_shunt"
+				enabled = xray_settings.sniffing_override_dest == "1" or (node and node.protocol == "_shunt")
 			}
 		}
 		if inbound.sniffing.enabled == true then
@@ -1764,9 +1770,14 @@ function gen_config(var)
 		queryStrategy = "UseIP"
 	}
 
-	for i, v in pairs(GLOBAL.DNS_SERVER) do
+	local dns_server_keys = {}
+	for k in pairs(GLOBAL.DNS_SERVER) do
+		table.insert(dns_server_keys, k)
+	end
+	table.sort(dns_server_keys)
+	for _, k in ipairs(dns_server_keys) do
 		table.insert(dns_servers, {
-			server = v,
+			server = GLOBAL.DNS_SERVER[k],
 			outboundTag = "direct"
 		})
 	end
@@ -1784,39 +1795,17 @@ function gen_config(var)
 			server = _direct_dns
 		})
 	elseif direct_dns_tcp_server then
-		if api.is_ipv6(direct_dns_tcp_server) then
-			direct_dns_tcp_server = api.get_ipv6_full(direct_dns_tcp_server)
-		end
+		local tcp_host = api.is_ipv6(direct_dns_tcp_server) and api.get_ipv6_full(direct_dns_tcp_server) or direct_dns_tcp_server
+		local tcp_port = tonumber(direct_dns_tcp_port) or 53
 		_direct_dns = {
 			tag = direct_dns_tag,
-			address = "tcp://" .. direct_dns_tcp_server .. ":" .. tonumber(direct_dns_tcp_port) or 53,
-			port = tonumber(direct_dns_tcp_port) or 53,
+			address = "tcp://" .. tcp_host .. ":" .. tcp_port,
+			port = tcp_port,
 			queryStrategy = (direct_dns_query_strategy and direct_dns_query_strategy ~= "") and direct_dns_query_strategy or "UseIP"
 		}
 		table.insert(dns_servers, {
 			outboundTag = "direct",
 			server = _direct_dns
-		})
-	end
-
-	if next(GLOBAL.DNS_HOSTNAME) then
-		local hostname = {}
-		for line, _ in pairs(GLOBAL.DNS_HOSTNAME) do
-			table.insert(hostname, line)
-		end
-		local new_dns_server
-		if _direct_dns then
-			new_dns_server = api.clone(_direct_dns)
-		else
-			new_dns_server = {
-				address = "localhost"
-			}
-		end
-		new_dns_server.tag = "dns-in-bootstrap"
-		new_dns_server.domains = hostname
-		table.insert(dns_servers, #dns_servers - 1, {
-			outboundTag = "direct",
-			server = new_dns_server
 		})
 	end
 
@@ -1846,9 +1835,10 @@ function gen_config(var)
 		end
 		if #dns_host > 0 then
 			string.gsub(dns_host, '[^' .. "\r\n" .. ']+', function(w)
-				local host = sys.exec(string.format("echo -n $(echo %s | awk -F ' ' '{print $1}')", w))
-				local key = sys.exec(string.format("echo -n $(echo %s | awk -F ' ' '{print $2}')", w))
-				if host ~= "" and key ~= "" then
+				local line = api.trim(w)
+				if line == "" or line:find("#") == 1 then return end
+				local host, key = line:match("^(%S+)%s+(%S+)")
+				if host and key then
 					dns.hosts[host] = key
 				end
 			end)
@@ -1866,17 +1856,20 @@ function gen_config(var)
 		end
 
 		if remote_dns_tcp_server then
-			if api.is_ipv6(remote_dns_tcp_server) then
-				remote_dns_tcp_server = api.get_ipv6_full(remote_dns_tcp_server)
-			end
-			_remote_dns.address = "tcp://" .. remote_dns_tcp_server .. ":" .. tonumber(remote_dns_tcp_port) or 53
-			_remote_dns.port = tonumber(remote_dns_tcp_port) or 53
+			local tcp_host = api.is_ipv6(remote_dns_tcp_server) and api.get_ipv6_full(remote_dns_tcp_server) or remote_dns_tcp_server
+			local tcp_port = tonumber(remote_dns_tcp_port) or 53
+			_remote_dns.address = "tcp://" .. tcp_host .. ":" .. tcp_port
+			_remote_dns.port = tcp_port
 			_remote_dns_proto = "tcp"
 		end
 
 		if remote_dns_doh_url and remote_dns_doh_host then
-			if remote_dns_doh_ip and remote_dns_doh_host ~= remote_dns_doh_ip and not api.is_ip(remote_dns_doh_host) then
-				dns.hosts[remote_dns_doh_host] = remote_dns_doh_ip
+			local doh_host = api.trim(remote_dns_doh_host):gsub("^%[", ""):gsub("%]$", ""):gsub("%.$", "")
+			if remote_dns_doh_ip and remote_dns_doh_ip ~= "" and doh_host ~= remote_dns_doh_ip and not api.is_ip(doh_host) then
+				dns.hosts[doh_host] = remote_dns_doh_ip
+			elseif remote_dns_detour == "direct" and doh_host ~= "" and not api.is_ip(doh_host) and api.datatypes.hostname(doh_host)
+				and not dns.hosts[doh_host] and not dns.hosts[doh_host:lower()] then
+				GLOBAL.DNS_HOSTNAME[doh_host:lower()] = true
 			end
 			_remote_dns.address = remote_dns_doh_url
 			_remote_dns.port = tonumber(remote_dns_doh_port) or 443
@@ -1903,10 +1896,10 @@ function gen_config(var)
 			if remote_dns_query_strategy == "UseIP" then
 				table.insert(fakedns, fakedns4)
 				table.insert(fakedns, fakedns6)
-			elseif remote_dns_query_strategy == "UseIPv4" then
-				table.insert(fakedns, fakedns4)
 			elseif remote_dns_query_strategy == "UseIPv6" then
 				table.insert(fakedns, fakedns6)
+			else
+				table.insert(fakedns, fakedns4)
 			end
 			_remote_fakedns = {
 				tag = remote_fakedns_tag,
@@ -1919,19 +1912,44 @@ function gen_config(var)
 
 		if direct_dns_udp_server or direct_dns_tcp_server then
 			local domain = {}
-			local nodes_domain_text = sys.exec('uci show passwall2 | grep ".address=" | cut -d "\'" -f 2 | grep "[a-zA-Z]$" | sort -u')
-			string.gsub(nodes_domain_text, '[^' .. "\r\n" .. ']+', function(w)
-				w = (w or ""):lower()
-				table.insert(domain, "full:" .. w)
+			local domain_seen = {}
+			local function add_vps_domain(w)
+				if type(w) ~= "string" then return end
+				w = api.trim(w):lower():gsub("^%[", ""):gsub("%]$", ""):gsub("%.$", "")
+				if w ~= "" and api.datatypes.hostname(w) and not domain_seen[w] then
+					domain_seen[w] = true
+					table.insert(domain, "full:" .. w)
+				end
+			end
+			api.uci_foreach_c("nodes", function(s)
+				add_vps_domain(s.address)
+				add_vps_domain(s.download_address)
+				if s.xhttp_extra and s.xhttp_extra ~= "" then
+					local ok, parsed = pcall(jsonc.parse, api.base64Decode(s.xhttp_extra))
+					if ok and type(parsed) == "table" then
+						local extra = type(parsed.extra) == "table" and parsed.extra or parsed
+						local _, dl_settings = find_ci_key(extra, "downloadsettings")
+						if type(dl_settings) == "table" then
+							local _, dl_addr = find_ci_key(dl_settings, "address")
+							add_vps_domain(dl_addr)
+						end
+					end
+				end
 			end)
+			for w, _ in pairs(GLOBAL.NODE_DOMAINS) do
+				add_vps_domain(w)
+			end
 			if #domain > 0 then
-				table.insert(dns.servers, 1, {
-					tag = "dns-in-vpslist",
-					address = "localhost",
-					domains = domain,
-					finalQuery = true,
-					disableCache = false,
-					serveStale = true,
+				table.sort(domain)
+				table.insert(dns_servers, {
+					server = {
+						tag = "dns-in-vpslist",
+						address = "localhost",
+						domains = domain,
+						finalQuery = true,
+						disableCache = false,
+						serveStale = true,
+					}
 				})
 			end
 		end
@@ -1947,11 +1965,17 @@ function gen_config(var)
 					allowedNetwork = "tcp,udp"
 				}
 			})
+			local direct_dns_rewrite_address = direct_dns_udp_server or direct_dns_tcp_server
+			if direct_dns_rewrite_address and api.is_ipv6(direct_dns_rewrite_address) then
+				direct_dns_rewrite_address = api.get_ipv6_only(direct_dns_rewrite_address)
+			end
+			local direct_dns_rewrite_port = direct_dns_udp_server and (tonumber(direct_dns_udp_port) or 53) or (tonumber(direct_dns_tcp_port) or 53)
+			local direct_dns_rewrite_network = (not direct_dns_udp_server and direct_dns_tcp_server) and "tcp" or "udp"
 			local direct_type_dns = {
 				settings = {
-					rewriteAddress = direct_dns_udp_server,
-					rewritePort = tonumber(direct_dns_udp_port) or 53,
-					rewriteNetwork = "udp",
+					rewriteAddress = direct_dns_rewrite_address,
+					rewritePort = direct_dns_rewrite_port,
+					rewriteNetwork = direct_dns_rewrite_network,
 					rules = {
 						{
 							qType = "1,28",
@@ -2017,7 +2041,7 @@ function gen_config(var)
 					default_dns_server = api.clone(value)
 					default_dns_server.server.tag = default_dns_tag
 					if value.server.tag == remote_dns_tag then
-						if remote_dns_fake then
+						if remote_dns_fake and _remote_fakedns then
 							default_dns_server.server = api.clone(_remote_fakedns)
 							default_dns_server.server.tag = default_dns_tag
 						else
@@ -2036,20 +2060,6 @@ function gen_config(var)
 					if value.domain and value.outboundTag then
 						local dns_server = nil
 						local dns_outboundTag = value.outboundTag
-						if value.dns_server then
-							dns_server = api.clone(value.dns_server)
-						elseif value.outboundTag == "direct" then
-							dns_server = api.clone(_direct_dns)
-						else
-							if value.fakedns then
-								dns_server = api.clone(_remote_fakedns)
-							else
-								dns_server = api.clone(_remote_dns)
-								if remote_dns_detour == "direct" then
-									dns_outboundTag = "direct"
-								end
-							end
-						end
 						if value.outboundTag == "blackhole" then
 							table.insert(dns_out_rules, {
 								action = "return",
@@ -2058,6 +2068,20 @@ function gen_config(var)
 							})
 							dns_server = nil
 						else
+							if value.dns_server then
+								dns_server = api.clone(value.dns_server)
+							elseif value.outboundTag == "direct" then
+								dns_server = _direct_dns and api.clone(_direct_dns) or nil
+							else
+								if value.fakedns then
+									dns_server = _remote_fakedns and api.clone(_remote_fakedns) or nil
+								elseif _remote_dns.address then
+									dns_server = api.clone(_remote_dns)
+									if remote_dns_detour == "direct" then
+										dns_outboundTag = "direct"
+									end
+								end
+							end
 							table.insert(dns_out_rules, {
 								action = "hijack",
 								qType = "1,28",
@@ -2133,6 +2157,30 @@ function gen_config(var)
 		end
 	end
 
+	if next(GLOBAL.DNS_HOSTNAME) then
+		local hostname = {}
+		for line, _ in pairs(GLOBAL.DNS_HOSTNAME) do
+			table.insert(hostname, "full:" .. line:lower())
+		end
+		table.sort(hostname)
+		local new_dns_server
+		if _direct_dns then
+			new_dns_server = api.clone(_direct_dns)
+		else
+			new_dns_server = {
+				address = "localhost"
+			}
+		end
+		new_dns_server.tag = "dns-in-bootstrap"
+		new_dns_server.domains = hostname
+		new_dns_server.finalQuery = true
+		local bootstrap_index = (dns_servers[1] and dns_servers[1].server and dns_servers[1].server.tag == default_dns_tag) and 2 or 1
+		table.insert(dns_servers, bootstrap_index, {
+			outboundTag = _direct_dns and "direct" or nil,
+			server = new_dns_server
+		})
+	end
+
 	if not next(dns.hosts) then
 		dns.hosts = nil
 	end
@@ -2141,7 +2189,7 @@ function gen_config(var)
 		local value = dns_servers[i]
 		if value.server.tag ~= direct_dns_tag and value.server.tag ~= remote_dns_tag then
 			-- DNS rule must be at the front, prevents being matched by rules.
-			if value.outboundTag and value.server.address ~= "fakedns" then
+			if value.outboundTag and value.server.address ~= "fakedns" and routing and routing.rules then
 				table.insert(routing.rules, 1, {
 					inboundTag = {
 						value.server.tag
@@ -2164,7 +2212,7 @@ function gen_config(var)
 		end
 	end
 
-	if #dns.servers == 0 or not has_default_server == "0" then
+	if #dns.servers == 0 or has_default_dns_server == "0" then
 		table.insert(dns.servers, 1, {
 			tag = "local",
 			address = "localhost"
@@ -2178,7 +2226,7 @@ function gen_config(var)
 			settings = {allowedNetwork = "tcp,udp", followRedirect = true},
 			streamSettings = {sockopt = {tproxy = "tproxy"}},
 			sniffing = {
-				enabled = xray_settings.sniffing_override_dest == "1" or node.protocol == "_shunt"
+				enabled = xray_settings.sniffing_override_dest == "1" or (node and node.protocol == "_shunt")
 			}
 		}
 		if inbound.sniffing.enabled == true then
