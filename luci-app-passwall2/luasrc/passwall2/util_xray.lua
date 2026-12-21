@@ -2442,6 +2442,7 @@ function gen_config(var)
 			}
 		}
 
+		local direct_domain_strategy = (direct_dns_query_strategy and direct_dns_query_strategy ~= "") and direct_dns_query_strategy or "UseIP"
 		local direct_outbound = {
 			protocol = "freedom",
 			tag = "direct",
@@ -2451,7 +2452,13 @@ function gen_config(var)
 			streamSettings = {
 				sockopt = {
 					mark = 255,
-					domainStrategy = (direct_dns_query_strategy and direct_dns_query_strategy ~= "") and direct_dns_query_strategy or "UseIP"
+					domainStrategy = direct_domain_strategy,
+					happyEyeballs = (direct_domain_strategy == "UseIP") and {
+						tryDelayMs = 250,
+						prioritizeIPv6 = false,
+						interleave = 1,
+						maxConcurrentTry = 4
+					} or nil
 				}
 			}
 		}
