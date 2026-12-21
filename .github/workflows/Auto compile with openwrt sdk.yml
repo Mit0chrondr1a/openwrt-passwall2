@@ -154,18 +154,22 @@ jobs:
           echo "update golang version"
           rm -rf feeds/packages/lang/golang
           cp -r temp_resp/lang/golang feeds/packages/lang
-          echo "update rust version"
-          rm -rf feeds/packages/lang/rust
-          cp -r temp_resp/lang/rust feeds/packages/lang
+          if [ -d temp_resp/lang/rust ]; then
+            echo "update rust version"
+            rm -rf feeds/packages/lang/rust
+            cp -r temp_resp/lang/rust feeds/packages/lang
+          fi
           rm -rf temp_resp
 
           git clone -b main --single-branch https://github.com/openwrt/openwrt.git temp_resp
           cp -f temp_resp/scripts/patch-kernel.sh scripts/
           rm -rf temp_resp
 
-          echo "fixed rust host build error"
-          sed -i 's/--set=llvm\.download-ci-llvm=true/--set=llvm.download-ci-llvm=false/' feeds/packages/lang/rust/Makefile
-          grep -q -- '--ci false \\' feeds/packages/lang/rust/Makefile || sed -i '/x\.py \\/a \        --ci false \\' feeds/packages/lang/rust/Makefile
+          if [ -f feeds/packages/lang/rust/Makefile ]; then
+            echo "fixed rust host build error"
+            sed -i 's/--set=llvm\.download-ci-llvm=true/--set=llvm.download-ci-llvm=false/' feeds/packages/lang/rust/Makefile
+            grep -q -- '--ci false \\' feeds/packages/lang/rust/Makefile || sed -i '/x\.py \\/a \        --ci false \\' feeds/packages/lang/rust/Makefile
+          fi
 
           ./scripts/feeds update -a
           ./scripts/feeds install -a
@@ -239,7 +243,7 @@ jobs:
   job_trigger_packages_cache:
     name: Trigger packages cache workflow
     needs: job_build_passwall2
-    if: ${{ needs.job_build_passwall2.result == 'success' }}
+    if: ${{ needs.job_build_passwall2.result == 'success' && github.repository == 'Openwrt-Passwall/openwrt-passwall2' }}
     runs-on: ubuntu-26.04
     steps:
       - name: Dispatch Auto Cache Software Release JSONs
@@ -371,18 +375,22 @@ jobs:
           echo "update golang version"
           rm -rf feeds/packages/lang/golang
           cp -r temp_resp/lang/golang feeds/packages/lang
-          echo "update rust version"
-          rm -rf feeds/packages/lang/rust
-          cp -r temp_resp/lang/rust feeds/packages/lang
+          if [ -d temp_resp/lang/rust ]; then
+            echo "update rust version"
+            rm -rf feeds/packages/lang/rust
+            cp -r temp_resp/lang/rust feeds/packages/lang
+          fi
           rm -rf temp_resp
 
           git clone -b main --single-branch https://github.com/openwrt/openwrt.git temp_resp
           cp -f temp_resp/scripts/patch-kernel.sh scripts/
           rm -rf temp_resp
 
-          echo "fixed rust host build error"
-          sed -i 's/--set=llvm\.download-ci-llvm=true/--set=llvm.download-ci-llvm=false/' feeds/packages/lang/rust/Makefile
-          grep -q -- '--ci false \\' feeds/packages/lang/rust/Makefile || sed -i '/x\.py \\/a \        --ci false \\' feeds/packages/lang/rust/Makefile
+          if [ -f feeds/packages/lang/rust/Makefile ]; then
+            echo "fixed rust host build error"
+            sed -i 's/--set=llvm\.download-ci-llvm=true/--set=llvm.download-ci-llvm=false/' feeds/packages/lang/rust/Makefile
+            grep -q -- '--ci false \\' feeds/packages/lang/rust/Makefile || sed -i '/x\.py \\/a \        --ci false \\' feeds/packages/lang/rust/Makefile
+          fi
 
           ./scripts/feeds update -a
           ./scripts/feeds install -a
