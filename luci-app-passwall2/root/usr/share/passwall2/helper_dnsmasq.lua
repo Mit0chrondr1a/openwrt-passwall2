@@ -289,7 +289,7 @@ function add_rule(var)
 					if type(address) ~= "string" then return end
 					address = api.trim(address):lower():gsub("^%[", ""):gsub("%]$", ""):gsub("%.$", "")
 					if address == "" or address == "engage.cloudflareclient.com" then return end
-					if datatypes.hostname(address) then
+					if not api.is_ip(address) and datatypes.hostname(address) then
 						set_domain_dns(address, fwd_dns)
 						set_domain_ipset(address, setflag_4 .. "psw2_vps," .. setflag_6 .. "psw2_vps6")
 					end
@@ -300,7 +300,13 @@ function add_rule(var)
 				if (transport == "xhttp" or transport == "splithttp") and t.xhttp_extra and t.xhttp_extra ~= "" then
 					local ok, data = pcall(jsonc.parse, api.base64Decode(t.xhttp_extra))
 					if ok and type(data) == "table" then
-						local extra = type(data.extra) == "table" and data.extra or data
+						local extra = data
+						for k, v in pairs(data) do
+							if type(k) == "string" and k:lower() == "extra" and type(v) == "table" then
+								extra = v
+								break
+							end
+						end
 						for k, v in pairs(extra) do
 							if type(k) == "string" and k:lower() == "downloadsettings" and type(v) == "table" then
 								for ak, av in pairs(v) do

@@ -32,7 +32,7 @@ jobs:
       prerelease: ${{ steps.check_version.outputs.prerelease }}
     steps:
       - name: Checkout
-        uses: actions/checkout@main
+        uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # main
         with:
           fetch-depth: 0
           ref: ${{ github.ref_name }}
@@ -75,7 +75,7 @@ jobs:
 
       - name: Generate new tag & release
         if: steps.check_version.outputs.has_update == 'true'
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
@@ -113,10 +113,10 @@ jobs:
         run: |
           base_url="https://downloads.openwrt.org/snapshots/targets/x86/64"
           # The SDK file name (e.g. gcc version) changes over time, so look it up in sha256sums
-          file_name=$(curl -fsSL "$base_url/sha256sums" | awk '{print $2}' | sed 's/^\*//' | grep -E '^openwrt-sdk-.*\.tar\.(zst|xz)$' | head -n1)
+          file_name=$(curl -fsSL --retry 5 --retry-delay 10 --retry-all-errors --connect-timeout 15 --max-time 60 "$base_url/sha256sums" | awk '{print $2}' | sed 's/^\*//' | grep -E '^openwrt-sdk-.*\.tar\.(zst|xz)$' | head -n1)
           [ -n "$file_name" ] || { echo "SDK not found in $base_url"; exit 1; }
           echo "Using SDK: $base_url/$file_name"
-          wget "$base_url/$file_name"
+          wget --tries=5 --waitretry=10 --timeout=30 -c "$base_url/$file_name"
           mkdir sdk
           if [[ $file_name == *.tar.xz ]]; then
             tar -xJf $file_name -C ./sdk --strip-components=1
@@ -206,7 +206,7 @@ jobs:
           echo "FIRMWARE=$PWD" >> $GITHUB_ENV
 
       - name: Upload passwall2 [apk] to release
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         if: steps.compile_apk.outputs.status == 'success'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -231,7 +231,7 @@ jobs:
           echo "FIRMWARE=$PWD" >> $GITHUB_ENV
 
       - name: Upload passwall2 [ipk] to release
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         if: steps.compile_ipk.outputs.status == 'success'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -324,10 +324,10 @@ jobs:
           base_url="${{ matrix.url_sdk }}"
           base_url="${base_url%/}"
           # The SDK file name (e.g. gcc version) changes over time, so look it up in sha256sums
-          file_name=$(curl -fsSL "$base_url/sha256sums" | awk '{print $2}' | sed 's/^\*//' | grep -E '^openwrt-sdk-.*\.tar\.(zst|xz)$' | head -n1)
+          file_name=$(curl -fsSL --retry 5 --retry-delay 10 --retry-all-errors --connect-timeout 15 --max-time 60 "$base_url/sha256sums" | awk '{print $2}' | sed 's/^\*//' | grep -E '^openwrt-sdk-.*\.tar\.(zst|xz)$' | head -n1)
           [ -n "$file_name" ] || { echo "SDK not found in $base_url"; exit 1; }
           echo "Using SDK: $base_url/$file_name"
-          wget "$base_url/$file_name"
+          wget --tries=5 --waitretry=10 --timeout=30 -c "$base_url/$file_name"
           mkdir sdk
           if [[ $file_name == *.tar.xz ]]; then
             tar -xJf $file_name -C ./sdk --strip-components=1
@@ -340,7 +340,7 @@ jobs:
           cd sdk
 
       - name: SSH connection to Actions
-        uses: mxschmitt/action-tmate@v3.13
+        uses: mxschmitt/action-tmate@28f608baaa037465aa887c21a7924e9e6b66a9e0 # v3.13
         if: (github.event.inputs.ssh == 'true' && github.event.inputs.ssh  != 'false') || contains(github.event.action, 'ssh')
 
       - name: feeds
@@ -466,7 +466,7 @@ jobs:
           echo "status=success" >> $GITHUB_OUTPUT
 
       - name: apk release
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         if: steps.organize_apk.outputs.status == 'success'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -525,7 +525,7 @@ jobs:
           echo "status=success" >> $GITHUB_OUTPUT
 
       - name: ipk release
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         if: steps.organize_ipk.outputs.status == 'success'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -560,7 +560,7 @@ jobs:
           echo "status=success" >> $GITHUB_OUTPUT
 
       - name: Update release info
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         if: steps.release_info.outputs.status == 'success'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

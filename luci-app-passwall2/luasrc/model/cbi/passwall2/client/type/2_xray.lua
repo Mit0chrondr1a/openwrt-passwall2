@@ -1,14 +1,14 @@
 if not api.finded_com("xray") then
 	return
 end
-local xray_version = api.get_app_version("xray")
 
 -- [[ Xray ]]
 local m, s1 = ...
 local type_name = "Xray"
 
 s1.fields["type"]:value(type_name, "Xray")
-if not s1.fields["type"].default then
+if not s1.val["type"] then
+	s1.val["type"] = type_name
 	s1.fields["type"].default = type_name
 end
 
@@ -45,11 +45,21 @@ o:value("masque", "MASQUE")
 o:value("_balancing", translate("Balancing"))
 o:value("_shunt", translate("Shunt"))
 o:value("_iface", translate("Custom Interface"))
+o:value("_custom", "Xray JSON")
 
-local protocol_val = m:get(s.section, "protocol")
-local formvalue_proto = s.fields["protocol"]:formvalue(s.section)
-if formvalue_proto then
-	protocol_val = formvalue_proto
+local protocol_val = api.cbi_preview_protocol(s, s1)
+
+if protocol_val == "_custom" then
+	o = s:option(TextValue, "custom_config", "Xray JSON")
+	o.rows = 20
+	o.wrap = "off"
+	o.rmempty = false
+	o.validate = function(self, value)
+		if api.is_xray_custom_config(value) then return value end
+		return nil, translate("Xray JSON must contain outbounds and a SOCKS inbound.")
+	end
+	api.type_cbi_section(s1, s)
+	return
 end
 
 local load_balancing_options = protocol_val == "_balancing"
@@ -774,23 +784,11 @@ o:depends({ protocol = "masque" })
 
 -- [[ Mux ]]--
 o = s:option(Flag, "mux", translate("Multiplex") .. " (Mux)")
-if api.compare_versions(xray_version, ">", "26.11.9") then
-	o:depends({ protocol = "vmess" })
-	o:depends({ protocol = "vless" })
-else
-	o:depends({ protocol = "vmess" })
-	o:depends({ protocol = "vless", transport = "raw" })
-	o:depends({ protocol = "vless", transport = "ws" })
-	o:depends({ protocol = "vless", transport = "grpc" })
-	o:depends({ protocol = "vless", transport = "httpupgrade" })
-	o:depends({ protocol = "http" })
-	o:depends({ protocol = "socks" })
-	o:depends({ protocol = "shadowsocks" })
-	o:depends({ protocol = "trojan" })
-end
+o:depends({ protocol = "vmess" })
+o:depends({ protocol = "vless" })
 
 o = s:option(Value, "mux_concurrency", translate("Mux concurrency"))
-o.default = api.compare_versions(xray_version, ">", "26.11.9") and 0 or -1
+o.default = 0
 o:depends({ mux = true })
 
 o = s:option(Value, "xudp_concurrency", translate("XUDP Mux concurrency"))

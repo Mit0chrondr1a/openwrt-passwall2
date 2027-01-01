@@ -59,16 +59,56 @@ stop() {
 	return "$status"
 }
 
+all_disabled() {
+	[ "$(config_n_get @global[0] enabled)" = "0" ] &&
+	[ "$(config_n_get @global[0] acl_enable 0)" != "1" ] &&
+	[ "$(config_n_get @global[0] socks_enabled 0)" != "1" ] &&
+	[ "$(config_n_get @global_haproxy[0] balancing_enable 0)" != "1" ]
+}
+
 restart() {
 	local action=${2:-$1}
 	[ "$action" = "restart" ] && action=
 	set_lock || {
-		log_i18n 0 "The script is already running, do not run it again. Exit."
-		[ "$action" = "boot" ] && return 1
-		return 0
+		if ! all_disabled; then
+			log_i18n 0 "The script is already running, do not run it again. Exit."
+			[ "$action" = "boot" ] && return 1
+			return 0
+		fi
+		set_lock_wait || return 1
 	}
+	restart_locked "$action"
+	local status=$?
+	unset_lock
+	return "$status"
+}
+
+extra_command "update_core" "Update a PassWall2 component"
+update_core() {
+	[ "$1" = update_core ] && shift
+	[ -n "$1" ] && [ -f "$2" ] && [ -n "$3" ] || return 1
+	set_lock_wait || return 1
+	# Check under lock so a concurrent restart cannot make the core appear inactive.
+	if busybox pgrep -af "passwall2/.*$1" >/dev/null; then
+		restart_locked "" "$2" "$3"
+	else
+		mv -f "$2" "$3"
+	fi
+	local status=$?
+	# Close only our descriptor so the background task keeps the lock.
+	exec 9>&-
+	return "$status"
+}
+
+restart_locked() {
+	local action="$1" status=0
 	local update_status=1
 	for i in $(seq 1 300); do
+		if all_disabled; then
+			"$APP_FILE" stop "$action" 9>&- || return 1
+			[ -z "$2" ] || mv -f "$2" "$3"
+			return $?
+		fi
 		PASSWALL2_UPDATE_LOCK="${LOCK_PATH}/${CONFIG}_sub_rule.lock" lua -e '
 			local nixio = require "nixio"
 			local file = nixio.open(os.getenv("PASSWALL2_UPDATE_LOCK"), "a")
@@ -81,14 +121,19 @@ restart() {
 	done
 	if [ "$update_status" -ne 0 ]; then
 		log_i18n 0 "Failed or timed out waiting for subscription/rule updates. Restart cancelled."
-		unset_lock
 		return 1
 	fi
-	"$APP_FILE" stop "$action" 9>&-
+	"$APP_FILE" stop "$action" 9>&- || return 1
+	if [ -n "$2" ]; then
+		mv -f "$2" "$3" || status=1
+		# Return the move result without waiting for startup. Restart under lock even if the move failed.
+		(
+			"$APP_FILE" start "$action" 9>&-
+			unset_lock
+		) </dev/null >/dev/null 2>&1 &
+		return "$status"
+	fi
 	"$APP_FILE" start "$action" 9>&-
-	local status=$?
-	unset_lock
-	return "$status"
 }
 
 reload() {

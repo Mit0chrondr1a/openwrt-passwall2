@@ -390,7 +390,7 @@ run_socks() {
 
 	if [ "$type" == "sing-box" ] || [ "$type" == "xray" ]; then
 		local protocol=$(config_n_get $node protocol)
-		if [ "$protocol" == "_balancing" ] || [ "$protocol" == "_shunt" ] || [ "$protocol" == "_iface" ] || [ "$protocol" == "_urltest" ]; then
+		if [ "$protocol" == "_balancing" ] || [ "$protocol" == "_shunt" ] || [ "$protocol" == "_iface" ] || [ "$protocol" == "_urltest" ] || [ "$protocol" == "_custom" ]; then
 			unset error_msg
 		fi
 	fi
@@ -462,6 +462,18 @@ run_socks() {
 		json_add_string "direct_dns_${DIRECT_DNS_PROTO}_port" "${DIRECT_DNS_PORT}"
 		json_add_string "direct_dns_query_strategy" "${DIRECT_DNS_QUERY_STRATEGY}"
 		local _json_arg="$(json_dump)"
+		if [ "$protocol" = "_custom" ]; then
+			# Never launch or cache a child with a partial configuration.
+			(umask 077; lua "$UTIL_XRAY" gen_config "$_json_arg" > "$config_file.tmp.$$") &&
+				[ -s "$config_file.tmp.$$" ] && mv -f "$config_file.tmp.$$" "$config_file" || {
+					rm -f "$config_file.tmp.$$"
+					return 1
+				}
+			[ -n "$no_run" ] && return 0
+			[ -x "$XRAY_BIN" ] || return 1
+			ln_run ${QUEUE_RUN} "$XRAY_BIN" "xray" "$log_file" run -c "$config_file"
+			return $?
+		fi
 		lua $UTIL_XRAY gen_config "${_json_arg}" > $config_file
 		[ -z "$no_run" ] && ln_run ${QUEUE_RUN} "$XRAY_BIN" "xray" $log_file run -c "$config_file"
 	;;
@@ -734,7 +746,10 @@ start_haproxy() {
 	[ "$(config_n_get @global_haproxy[0] balancing_enable 0)" != "1" ] && return
 	haproxy_path=$TMP_PATH/haproxy
 	haproxy_conf="config.cfg"
-	lua $APP_PATH/haproxy.lua -path ${haproxy_path} -conf ${haproxy_conf}
+	lua "$APP_PATH/haproxy.lua" -path "$haproxy_path" -conf "$haproxy_conf" || {
+		log_i18n 0 "HAProxy configuration generation failed."
+		return 1
+	}
 	ln_run 0 "$(first_type haproxy)" haproxy "/dev/null" -f "${haproxy_path}/${haproxy_conf}"
 }
 
@@ -784,7 +799,7 @@ run_ipset_chinadns_ng() {
 			local function add(v)
 				if type(v) ~= "string" then return end
 				v = api.trim(v):lower():gsub("^%[", ""):gsub("%]$", ""):gsub("%.$", "")
-				if v ~= "" and v ~= "engage.cloudflareclient.com" and api.datatypes.hostname(v) and not seen[v] then
+				if v ~= "" and v ~= "engage.cloudflareclient.com" and not api.is_ip(v) and api.datatypes.hostname(v) and not seen[v] then
 					seen[v] = true
 					out[#out + 1] = v
 				end
@@ -795,7 +810,13 @@ run_ipset_chinadns_ng() {
 				if s.xhttp_extra and s.xhttp_extra ~= "" then
 					local ok, parsed = pcall(api.jsonc.parse, api.base64Decode(s.xhttp_extra))
 					if ok and type(parsed) == "table" then
-						local extra = type(parsed.extra) == "table" and parsed.extra or parsed
+						local extra = parsed
+						for k, v in pairs(parsed) do
+							if type(k) == "string" and k:lower() == "extra" and type(v) == "table" then
+								extra = v
+								break
+							end
+						end
 						for k, v in pairs(extra) do
 							if type(k) == "string" and k:lower() == "downloadsettings" and type(v) == "table" then
 								for ak, av in pairs(v) do
